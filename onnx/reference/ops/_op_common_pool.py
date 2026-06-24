@@ -17,13 +17,17 @@ def _get_pad_shape(
     kernel_spatial_shape: tuple[int],
     strides_spatial: tuple[int],
     output_spatial_shape: tuple[int],
+    dilations: tuple[int] | None = None,
 ) -> tuple[int]:
     pad_shape = [0] * len(input_spatial_shape)
+    if dilations is None:
+        dilations = [1] * len(input_spatial_shape)
     if auto_pad in ("SAME_UPPER", "SAME_LOWER"):
         for i in range(len(input_spatial_shape)):
+            effective_kernel = (kernel_spatial_shape[i] - 1) * dilations[i] + 1
             pad_shape[i] = (
                 (output_spatial_shape[i] - 1) * strides_spatial[i]
-                + kernel_spatial_shape[i]
+                + effective_kernel
                 - input_spatial_shape[i]
             )
     elif auto_pad == "VALID":
@@ -43,8 +47,11 @@ def _get_output_shape_no_ceil(
     input_spatial_shape: tuple[int],
     kernel_spatial_shape: tuple[int],
     strides_spatial: tuple[int],
+    dilations: tuple[int] | None = None,
 ) -> tuple[int]:
     out_shape = [0] * len(input_spatial_shape)
+    if dilations is None:
+        dilations = [1] * len(input_spatial_shape)
     if auto_pad in ("SAME_UPPER", "SAME_LOWER"):
         for i in range(len(input_spatial_shape)):
             out_shape[i] = int(
@@ -52,9 +59,10 @@ def _get_output_shape_no_ceil(
             )
     elif auto_pad == "VALID":
         for i in range(len(input_spatial_shape)):
+            effective_kernel = (kernel_spatial_shape[i] - 1) * dilations[i] + 1
             out_shape[i] = int(
                 np.ceil(
-                    float(input_spatial_shape[i] - (kernel_spatial_shape[i] - 1))
+                    float(input_spatial_shape[i] - (effective_kernel - 1))
                     / float(strides_spatial[i])
                 )
             )
@@ -68,10 +76,13 @@ def _get_output_shape(
     strides_spatial: tuple[int],
     pad_shape: tuple[int] | None = None,
     ceil_mode: int | None = 0,
+    dilations: tuple[int] | None = None,
 ) -> tuple[int]:
+    if dilations is None:
+        dilations = [1] * len(input_spatial_shape)
     if not ceil_mode:
         out_shape = _get_output_shape_no_ceil(
-            auto_pad, input_spatial_shape, kernel_spatial_shape, strides_spatial
+            auto_pad, input_spatial_shape, kernel_spatial_shape, strides_spatial, dilations
         )
     else:
         round_fct = np.ceil if ceil_mode else np.floor
@@ -88,12 +99,13 @@ def _get_output_shape(
                     "'VALID' and ceil_mode is 1."
                 )
             for i in range(len(input_spatial_shape)):
+                effective_kernel = (kernel_spatial_shape[i] - 1) * dilations[i] + 1
                 out_shape[i] = int(
                     round_fct(
                         float(
                             input_spatial_shape[i]
                             + pad_shape[i]
-                            - kernel_spatial_shape[i]
+                            - effective_kernel
                         )
                         / float(strides_spatial[i])
                         + 1
@@ -128,6 +140,7 @@ def _pool(
     ceil_mode: int | None = 0,
     indices: bool = False,
     pads: np.ndarray | None = None,
+    dilations: tuple[int] | None = None,
 ) -> np.ndarray:
     if pooling_type == "AVG":
         fpool = np.average
@@ -138,6 +151,8 @@ def _pool(
             f"Pooling type {pooling_type!r} does not support. Should be AVG, MAX."
         )
     spatial_size = len(x_shape) - 2
+    if dilations is None:
+        dilations = [1] * spatial_size
     y = np.zeros([x_shape[0], x_shape[1], *list(out_shape)])
     if indices:
         z = np.full(y.shape, fill_value=-1, dtype=np.int64)
@@ -148,7 +163,11 @@ def _pool(
             range(
                 int(
                     round_fct(
-                        float(x_shape[i + 2] + pad_shape[i] - kernel_shape[i])
+                        float(
+                            x_shape[i + 2]
+                            + pad_shape[i]
+                            - ((kernel_shape[i] - 1) * dilations[i] + 1)
+                        )
                         / float(strides_shape[i])
                         + 1
                     )
@@ -162,7 +181,10 @@ def _pool(
         listi = [
             range(
                 strides_shape[i] * shape[i + 2],
-                strides_shape[i] * shape[i + 2] + kernel_shape[i],
+                strides_shape[i] * shape[i + 2]
+                + (kernel_shape[i] - 1) * dilations[i]
+                + 1,
+                dilations[i],
             )
             for i in range(spatial_size)
         ]
@@ -212,7 +234,7 @@ class CommonPool(OpRun):
         storage_order=None,  # noqa: ARG002
         strides=None,
     ):
-        if pooling_type == "MAX" and dilations is None:
+        if dilations is None:
             dilations = [1 for s in kernel_shape]
         if pads is None:
             pads = [0 for s in kernel_shape] * 2
@@ -251,9 +273,10 @@ class CommonPool(OpRun):
                 strides,
                 pad_shape,
                 ceil_mode,
+                dilations,
             )
             pad_shape = _get_pad_shape(
-                auto_pad, x_shape, kernel_shape, strides, out_shape
+                auto_pad, x_shape, kernel_shape, strides, out_shape, dilations
             )
             if auto_pad == "SAME_LOWER":
                 pad_bottom = pad_shape[0] // 2
@@ -279,6 +302,7 @@ class CommonPool(OpRun):
                 strides,
                 pad_shape,
                 ceil_mode,
+                dilations,
             )
 
         n_dims = len(pads) // 2
@@ -295,6 +319,7 @@ class CommonPool(OpRun):
             ceil_mode=ceil_mode,
             indices=len(self.output) > 1,
             pads=new_pads,
+            dilations=dilations,
         )
         if isinstance(res, tuple):
             return res
